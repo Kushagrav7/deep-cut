@@ -1,0 +1,89 @@
+@import "tailwindcss";
+
+@theme {
+  --color-bg: #12100e;
+  --color-surface: #1c1916;
+  --color-surface-2: #26211c;
+  --color-fg: #f3eadf;
+  --color-muted: #a89888;
+  --color-line: #3a332c;
+  --color-accent: #e8a04a;
+  --color-accent-ink: #1a1208;
+  --color-rust: #c45c26;
+  --font-sans: "Outfit", system-ui, sans-serif;
+  --font-display: "Fraunces", Georgia, serif;
+  --radius-card: 1.25rem;
+}
+
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  html,
+  body {
+    background: var(--color-bg);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+    min-height: 100%;
+  }
+
+  body {
+    margin: 0;
+  }
+}
+
+@keyframes needle-drop {
+  from { transform: rotate(-28deg); }
+  to { transform: rotate(8deg); }
+}
+
+.needle {
+  transform-origin: 80% 12%;
+  animation: needle-drop 1.1s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes skip {
+  0%, 100% { transform: translateX(0); }
+  30% { transform: translateX(-6px) rotate(-2deg); }
+  60% { transform: translateX(5px) rotate(2deg); }
+}
+
+@keyframes sleeve-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.86); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes reveal {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes arm-drop {
+  from { transform: rotate(-22deg); }
+  to { transform: rotate(2deg); }
+}
+
+.needle-arm {
+  transform-origin: 112px 16px;
+  animation: arm-drop 0.55s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.vinyl-spin {
+  animation: spin 2.2s linear infinite;
+}
+
+.skip { animation: skip 0.4s ease; }
+.sleeve-in { animation: sleeve-in 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.reveal { animation: reveal 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.grail { box-shadow: inset 0 0 0 1px var(--color-accent); }
+
+@media (prefers-reduced-motion: reduce) {
+  .needle, .needle-arm, .vinyl-spin, .skip, .sleeve-in, .reveal { animation: none; }
+  .needle, .needle-arm { transform: rotate(4deg); }
+}
