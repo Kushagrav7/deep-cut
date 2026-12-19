@@ -21,6 +21,11 @@
     cursor: pointer;
   }
 
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 3px;
+  }
+
   html,
   body {
     background: var(--color-bg);
@@ -91,16 +96,31 @@
 
 @keyframes arm-drop {
   from {
-    transform: rotate(-22deg);
+    transform: rotate(-18deg);
   }
   to {
-    transform: rotate(2deg);
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes groove-jump {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  40% {
+    transform: rotate(-7deg);
   }
 }
 
 .needle-arm {
-  transform-origin: 112px 16px;
+  transform-origin: 118px 14px;
   animation: arm-drop 0.55s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.arm-skip {
+  transform-origin: 118px 14px;
+  animation: groove-jump 0.35s ease;
 }
 
 .vinyl-spin {
@@ -126,6 +146,7 @@
 @media (prefers-reduced-motion: reduce) {
   .needle,
   .needle-arm,
+  .arm-skip,
   .vinyl-spin,
   .skip,
   .sleeve-in,
@@ -133,9 +154,12 @@
     animation: none;
   }
 
-  .needle,
-  .needle-arm {
-    animation: none;
-    transform: rotate(4deg);
+  .needle {
+    transform: rotate(6deg);
+  }
+
+  .needle-arm,
+  .arm-skip {
+    transform: none;
   }
 }

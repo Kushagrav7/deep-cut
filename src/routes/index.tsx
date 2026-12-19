@@ -40,6 +40,7 @@ function Home() {
   const [spinning, setSpinning] = useState(false);
   const [dropKey, setDropKey] = useState(0);
   const [skipKey, setSkipKey] = useState(0);
+  const [armPose, setArmPose] = useState<"cue" | "skip">("cue");
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const locked = useRef(false);
   const paused = useRef(false);
@@ -141,7 +142,10 @@ function Home() {
     locked.current = true;
     paused.current = false;
     stopPreview();
-    if (track) setDropKey((key) => key + 1);
+    if (track) {
+      setArmPose("cue");
+      setDropKey((key) => key + 1);
+    }
     const prompt = prompts[step].text;
     const pick: SavedPick = track
       ? (() => {
@@ -184,6 +188,7 @@ function Home() {
   async function choose(track: CatalogTrack) {
     if (locked.current || checkingId) return;
     if (picks.some((pick) => pick.trackId === track.id)) {
+      setArmPose("skip");
       setSkipKey((key) => key + 1);
       setRejectNote("You already dropped that recording today.");
       return;
@@ -205,6 +210,7 @@ function Home() {
       if (locked.current) return;
       if (!verdict.fits) {
         paused.current = false;
+        setArmPose("skip");
         setSkipKey((key) => key + 1);
         setRejectNote(`${track.title} — ${verdict.reason}`);
         setCheckingId(null);
@@ -235,7 +241,7 @@ function Home() {
   const scoreMax = PROMPTS_PER_DAY * TIERS.grail.points;
 
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-lg flex-col px-5 py-8">
+    <main className="mx-auto flex min-h-screen w-full max-w-lg flex-col px-5 pt-8 pb-[max(2rem,env(safe-area-inset-bottom))]">
       <header className="mb-8 flex items-center justify-between">
         <button
           type="button"
@@ -277,13 +283,20 @@ function Home() {
         <section className="flex flex-1 flex-col gap-5">
           <div className="flex items-center justify-between text-sm text-muted">
             <span>
-              {step + 1} of {prompts.length}
+              Prompt {step + 1} of {prompts.length}
             </span>
             <span className={secondsLeft < 6 && !checkingId ? "text-rust" : "text-fg"}>
               {checkingId ? "Paused" : `${Math.ceil(secondsLeft)}s`}
             </span>
           </div>
-          <div className="h-1 overflow-hidden rounded-full bg-surface-2">
+          <div
+            className="h-1 overflow-hidden rounded-full bg-surface-2"
+            role="progressbar"
+            aria-label="Time left"
+            aria-valuemin={0}
+            aria-valuemax={SECONDS}
+            aria-valuenow={Math.ceil(secondsLeft)}
+          >
             <div className="h-full bg-accent" style={{ width: `${(secondsLeft / SECONDS) * 100}%` }} />
           </div>
           <h1 className="font-display text-3xl leading-tight text-fg">{prompts[step].text}</h1>
@@ -292,6 +305,7 @@ function Home() {
             dropKey={dropKey}
             skipKey={skipKey}
             urgent={secondsLeft < 6 && !checkingId}
+            pose={armPose}
             dust={dustOn}
             onLabel={() =>
               murmur(
@@ -327,10 +341,16 @@ function Home() {
             ))}
           </ol>
           <label className="relative block">
+            <span className="sr-only">Search for a song or artist</span>
             <Search className="pointer-events-none absolute top-3.5 left-3.5 size-5 text-muted" />
             <input
               autoFocus
               value={query}
+              placeholder="Song or artist"
+              autoComplete="off"
+              spellCheck={false}
+              enterKeyHint="search"
+              aria-describedby={rejectNote ? "fit-note" : undefined}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && results[0] && !checkingId) {
@@ -341,7 +361,11 @@ function Home() {
               className="w-full rounded-card border border-line bg-surface py-3 pr-4 pl-11 text-base text-fg outline-none placeholder:text-muted"
             />
           </label>
-          {rejectNote && <p className="text-sm text-rust">{rejectNote}</p>}
+          {rejectNote && (
+            <p id="fit-note" role="alert" className="text-sm text-rust">
+              {rejectNote}
+            </p>
+          )}
           <ul className="flex flex-col gap-2">
             {searching && <li className="text-sm text-muted">Searching the catalog…</li>}
             {!searching && searchError && <li className="text-sm text-muted">{searchError}</li>}
@@ -383,7 +407,7 @@ function Home() {
             ))}
           </ul>
           <p className="mt-auto text-sm text-muted">
-            Tap a row to submit. Tap the art to preview. The clock pauses while a track is checked.
+            Tap a row to submit. Tap the sleeve to hear a short preview. The clock pauses while a track is checked.
           </p>
         </section>
       )}
@@ -458,6 +482,7 @@ function Turntable({
   dropKey,
   skipKey,
   urgent,
+  pose,
   dust,
   onLabel,
   onArm,
@@ -467,39 +492,45 @@ function Turntable({
   dropKey: number;
   skipKey: number;
   urgent: boolean;
+  pose: "cue" | "skip";
   dust: boolean;
   onLabel: () => void;
   onArm: () => void;
   onDust: () => void;
 }) {
   return (
-    <div key={skipKey} className={`relative mx-auto h-20 w-36 ${skipKey ? "skip" : ""}`}>
-      <svg viewBox="0 0 160 90" className="h-20 w-36" aria-hidden="true">
-        <g className={spinning ? "vinyl-spin" : undefined} style={{ transformOrigin: "48px 48px" }}>
-          <circle cx="48" cy="48" r="34" fill="var(--color-surface-2)" />
-          <circle cx="48" cy="48" r="24" fill="none" stroke="var(--color-line)" />
-          <circle cx="48" cy="48" r="14" fill="none" stroke="var(--color-line)" />
-          <circle cx="48" cy="48" r="5" fill={urgent ? "var(--color-rust)" : "var(--color-accent)"} />
+    <div className="relative mx-auto h-24 w-40">
+      <svg viewBox="0 0 160 96" className="h-24 w-40" aria-hidden="true">
+        <circle cx="46" cy="48" r="40" fill="var(--color-surface)" />
+        <g className={spinning ? "vinyl-spin" : undefined} style={{ transformOrigin: "46px 48px" }}>
+          <circle cx="46" cy="48" r="33" fill="var(--color-surface-2)" />
+          <circle cx="46" cy="48" r="28" fill="none" stroke="var(--color-line)" />
+          <circle cx="46" cy="48" r="22" fill="none" stroke="var(--color-line)" />
+          <circle cx="46" cy="48" r="16" fill="none" stroke="var(--color-line)" />
+          <circle cx="46" cy="48" r="8" fill="var(--color-bg)" />
+          <circle cx="46" cy="48" r="2.5" fill={urgent ? "var(--color-rust)" : "var(--color-accent)"} />
         </g>
-        {dust && <circle cx="30" cy="62" r="1.4" fill="var(--color-muted)" />}
-        <g key={dropKey} className="needle-arm">
-          <line x1="112" y1="16" x2="58" y2="46" stroke="var(--color-accent)" strokeWidth="3" strokeLinecap="round" />
-          <circle cx="112" cy="16" r="4" fill="var(--color-rust)" />
+        {dust && <circle cx="24" cy="62" r="1.4" fill="var(--color-muted)" />}
+        <g key={pose === "skip" ? `skip-${skipKey}` : `cue-${dropKey}`} className={pose === "skip" ? "arm-skip" : "needle-arm"}>
+          <line x1="118" y1="14" x2="62" y2="60" stroke="var(--color-accent)" strokeWidth="3" strokeLinecap="round" />
+          <line x1="62" y1="60" x2="56" y2="73" stroke="var(--color-accent)" strokeWidth="3" strokeLinecap="round" />
+          <circle cx="118" cy="14" r="4" fill="var(--color-rust)" />
+          <circle cx="56" cy="73" r="2" fill="var(--color-fg)" />
         </g>
       </svg>
       <button
         type="button"
         aria-label="Record label"
         onClick={onLabel}
-        className="absolute top-[53%] left-[30%] size-5 -translate-x-1/2 -translate-y-1/2 rounded-full"
+        className="absolute top-1/2 left-[29%] size-6 -translate-x-1/2 -translate-y-1/2 rounded-full"
       />
-      <button type="button" aria-label="Tonearm" onClick={onArm} className="absolute top-[8%] left-[62%] size-7" />
+      <button type="button" aria-label="Tonearm" onClick={onArm} className="absolute top-[6%] left-[68%] size-8" />
       {dust && (
         <button
           type="button"
           aria-label="Dust"
           onClick={onDust}
-          className="absolute top-[64%] left-[16%] size-5 -translate-x-1/2 -translate-y-1/2"
+          className="absolute top-[62%] left-[15%] size-6 -translate-x-1/2 -translate-y-1/2"
         />
       )}
     </div>
@@ -544,6 +575,9 @@ function Lobby({
       <p className="mt-3 text-center text-base leading-relaxed text-muted">
         Four prompts. Twenty-five seconds each. A track only counts if it actually fits. Household names stay
         on the surface. Quieter catalog cuts go deeper.
+      </p>
+      <p className="mt-3 text-center text-sm leading-relaxed text-muted">
+        Previews are short clips from Apple Music. Your streak and scores stay on this device.
       </p>
       <ul className="mt-6 grid grid-cols-2 gap-2 text-sm">
         {(Object.keys(TIERS) as TierId[]).map((id) => (
@@ -596,9 +630,6 @@ function Lobby({
             </button>
           </>
         )}
-        <a href="/deep-cut.zip" download="deep-cut.zip" className="text-center text-sm text-accent underline">
-          Download the project
-        </a>
       </div>
     </section>
   );
