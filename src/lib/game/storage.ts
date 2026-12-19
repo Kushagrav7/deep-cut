@@ -54,21 +54,18 @@ function yesterdayKey(today: string): string {
   return `${date.getFullYear()}-${mm}-${dd}`;
 }
 
-export function scoreDay(prev: Save, today: string, picks: SavedPick[], score: number): Save {
+export function commitDay(today: string, picks: SavedPick[], score: number): Save {
+  const prev = loadSave();
   let streak = 1;
   if (prev.lastDate === today) streak = Math.max(prev.streak, 1);
   else if (prev.lastDate === yesterdayKey(today)) streak = prev.streak + 1;
-  return {
+  const next: Save = {
     version: 1,
     streak,
     lastDate: today,
     best: Math.max(prev.best ?? 0, score),
     today: { date: today, picks, score },
   };
-}
-
-export function commitDay(today: string, picks: SavedPick[], score: number): Save {
-  const next = scoreDay(loadSave(), today, picks, score);
   writeSave(next);
   return next;
 }

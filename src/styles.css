@@ -21,11 +21,6 @@
     cursor: pointer;
   }
 
-  :focus-visible {
-    outline: 2px solid var(--color-accent);
-    outline-offset: 3px;
-  }
-
   html,
   body {
     background: var(--color-bg);
@@ -59,19 +54,6 @@
   }
 }
 
-@keyframes skip {
-  0%,
-  100% {
-    transform: translateX(0);
-  }
-  30% {
-    transform: translateX(-6px) rotate(-2deg);
-  }
-  60% {
-    transform: translateX(5px) rotate(2deg);
-  }
-}
-
 @keyframes sleeve-in {
   from {
     opacity: 0;
@@ -94,41 +76,12 @@
   }
 }
 
-@keyframes arm-drop {
-  from {
-    transform: rotate(-18deg);
-  }
-  to {
-    transform: rotate(0deg);
-  }
-}
-
-@keyframes groove-jump {
-  0%,
-  100% {
-    transform: rotate(0deg);
-  }
-  40% {
-    transform: rotate(-7deg);
-  }
-}
-
 .needle-arm {
-  transform-origin: 118px 14px;
-  animation: arm-drop 0.55s cubic-bezier(0.2, 0.8, 0.2, 1) both;
-}
-
-.arm-skip {
-  transform-origin: 118px 14px;
-  animation: groove-jump 0.35s ease;
+  transform-origin: 112px 16px;
 }
 
 .vinyl-spin {
   animation: spin 2.2s linear infinite;
-}
-
-.skip {
-  animation: skip 0.4s ease;
 }
 
 .sleeve-in {
@@ -145,21 +98,14 @@
 
 @media (prefers-reduced-motion: reduce) {
   .needle,
-  .needle-arm,
-  .arm-skip,
   .vinyl-spin,
-  .skip,
   .sleeve-in,
   .reveal {
     animation: none;
   }
 
   .needle {
-    transform: rotate(6deg);
-  }
-
-  .needle-arm,
-  .arm-skip {
-    transform: none;
+    animation: none;
+    transform: rotate(4deg);
   }
 }
