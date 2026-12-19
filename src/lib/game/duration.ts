@@ -7,6 +7,7 @@ export function durationMiss(prompt: string, durationMs: number): string | null 
   if (clock) limitMs = (Number(clock[1]) * 60 + Number(clock[2])) * 1000;
   else if (minutes) limitMs = Number(minutes[1]) * 60 * 1000;
   if (!limitMs || durationMs <= limitMs) return null;
-  const shown = `${Math.floor(durationMs / 60000)}:${String(Math.round((durationMs % 60000) / 1000)).padStart(2, "0")}`;
+  const totalSeconds = Math.ceil(durationMs / 1000);
+  const shown = `${Math.floor(totalSeconds / 60)}:${String(totalSeconds % 60).padStart(2, "0")}`;
   return `That recording is ${shown}, which is over the limit.`;
 }

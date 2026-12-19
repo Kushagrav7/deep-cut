@@ -39,6 +39,35 @@
   }
 }
 
+.room-lamp {
+  background:
+    radial-gradient(560px circle at var(--mx, 72%) var(--my, 12%), rgba(232, 160, 74, 0.28), transparent 62%),
+    radial-gradient(640px circle at 8% 110%, rgba(196, 92, 38, 0.2), transparent 55%);
+}
+
+.room-grooves {
+  background: repeating-radial-gradient(
+    circle at 88% -8%,
+    transparent 0 42px,
+    rgba(232, 160, 74, 0.16) 43px,
+    transparent 45px
+  );
+  transform: translate3d(var(--gx, 0px), var(--gy, 0px), 0);
+}
+
+.record-tilt {
+  transform: perspective(720px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+  transition: transform 0.16s ease-out;
+}
+
+.track-glow {
+  background-image: radial-gradient(
+    160px circle at var(--sx, 70%) var(--sy, 50%),
+    rgba(232, 160, 74, 0.22),
+    transparent 70%
+  );
+}
+
 @keyframes needle-drop {
   from {
     transform: rotate(-28deg);
@@ -150,8 +179,15 @@
   .vinyl-spin,
   .skip,
   .sleeve-in,
-  .reveal {
+  .reveal,
+  .record-tilt,
+  .room-grooves {
     animation: none;
+  }
+
+  .record-tilt,
+  .room-grooves {
+    transform: none;
   }
 
   .needle {

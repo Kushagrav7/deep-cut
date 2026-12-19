@@ -1,15 +1,168 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Disc3, Play, RotateCcw, Search } from "lucide-react";
 import { judgeFit } from "@/lib/game/fit";
-import { dayLabel, promptsForDay, PROMPTS_PER_DAY, SECONDS, todayKey, todaysPrompts } from "@/lib/game/prompts";
+import { checksLeft, spendCheck } from "@/lib/game/checks";
+import { durationMiss } from "@/lib/game/duration";
+import { promptsForDay, PROMPTS_PER_DAY, SECONDS, todayKey, todaysPrompts } from "@/lib/game/prompts";
+import { quoteForDay } from "@/lib/game/quotes";
 import { searchTracks, type CatalogTrack } from "@/lib/game/search";
 import { TIERS, tierForTrack, type TierId } from "@/lib/game/score";
-import { commitDay, loadSave, type SavedPick, type Save } from "@/lib/game/storage";
+import { commitDay, loadSave, pressingNote, type SavedPick, type Save } from "@/lib/game/storage";
+import { playKey } from "@/lib/studio/engine";
 
 export const Route = createFileRoute("/")({ component: Home });
 
+const SECRETS: Record<string, string> = {
+  "deep cut": "You are already here.",
+  "holy grail": "It does not show up if you look straight at it.",
+  "33": "Thirty-three and a third. Do not rush it.",
+  runout: "The quiet after the song.",
+  "run-out": "The quiet after the song.",
+  "dead wax": "The label is blank on purpose.",
+};
+
 type Phase = "lobby" | "play" | "results";
+
+function followPointer(event: ReactPointerEvent<HTMLElement>, tilt = false) {
+  if (event.pointerType === "touch") return;
+  const box = event.currentTarget.getBoundingClientRect();
+  if (tilt) {
+    const px = (event.clientX - box.left) / box.width - 0.5;
+    const py = (event.clientY - box.top) / box.height - 0.5;
+    event.currentTarget.style.setProperty("--rx", `${(-py * 14).toFixed(2)}deg`);
+    event.currentTarget.style.setProperty("--ry", `${(px * 16).toFixed(2)}deg`);
+    return;
+  }
+  event.currentTarget.style.setProperty("--sx", `${event.clientX - box.left}px`);
+  event.currentTarget.style.setProperty("--sy", `${event.clientY - box.top}px`);
+}
+
+function ListeningRoom() {
+  const dustRef = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const canvas = dustRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const root = document.documentElement;
+    const glyphs = [
+      { glyph: "♪", color: "#f3eadf" },
+      { glyph: "♫", color: "#e8a04a" },
+      { glyph: "♩", color: "#c45c26" },
+    ];
+    const sprites = glyphs.map(({ glyph, color }) => {
+      const size = 160;
+      const sheet = document.createElement("canvas");
+      sheet.width = size;
+      sheet.height = size;
+      const draw = sheet.getContext("2d");
+      if (!draw) return sheet;
+      draw.fillStyle = color;
+      draw.font = "140px Georgia, serif";
+      draw.textAlign = "center";
+      draw.textBaseline = "middle";
+      draw.fillText(glyph, size / 2, size / 2 + 8);
+      const pixels = draw.getImageData(0, 0, size, size).data;
+      let minX = size;
+      let minY = size;
+      let maxX = 0;
+      let maxY = 0;
+      for (let y = 0; y < size; y += 1) {
+        for (let x = 0; x < size; x += 1) {
+          if (pixels[(y * size + x) * 4 + 3] < 20) continue;
+          if (x < minX) minX = x;
+          if (y < minY) minY = y;
+          if (x > maxX) maxX = x;
+          if (y > maxY) maxY = y;
+        }
+      }
+      const pad = 8;
+      minX = Math.max(0, minX - pad);
+      minY = Math.max(0, minY - pad);
+      maxX = Math.min(size - 1, maxX + pad);
+      maxY = Math.min(size - 1, maxY + pad);
+      const width = maxX - minX + 1;
+      const height = maxY - minY + 1;
+      const cropped = document.createElement("canvas");
+      cropped.width = width;
+      cropped.height = height;
+      cropped.getContext("2d")?.drawImage(sheet, minX, minY, width, height, 0, 0, width, height);
+      return cropped;
+    });
+    const notes = Array.from({ length: 14 }, (_, index) => ({
+      sprite: sprites[index % sprites.length],
+      x: Math.random() * window.innerWidth,
+      y: Math.random() * window.innerHeight,
+      vx: (Math.random() - 0.5) * 0.35,
+      vy: (Math.random() - 0.5) * 0.28,
+      rot: Math.random() * Math.PI,
+      spin: (Math.random() - 0.5) * 0.004,
+      scale: 0.28 + Math.random() * 0.18,
+      alpha: 0.5 + Math.random() * 0.4,
+    }));
+    let pointerX = -9999;
+    let pointerY = -9999;
+    let frame = 0;
+    const resize = () => {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    };
+    const move = (event: PointerEvent) => {
+      if (event.pointerType === "touch") return;
+      pointerX = event.clientX;
+      pointerY = event.clientY;
+      root.style.setProperty("--mx", `${pointerX}px`);
+      root.style.setProperty("--my", `${pointerY}px`);
+      root.style.setProperty("--gx", `${(pointerX / window.innerWidth - 0.5) * -20}px`);
+      root.style.setProperty("--gy", `${(pointerY / window.innerHeight - 0.5) * -14}px`);
+    };
+    const paint = () => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      for (const note of notes) {
+        const dx = note.x - pointerX;
+        const dy = note.y - pointerY;
+        const distance = Math.hypot(dx, dy) || 1;
+        if (distance < 110) {
+          note.x += (dx / distance) * 1.8;
+          note.y += (dy / distance) * 1.8;
+        }
+        note.x += note.vx;
+        note.y += note.vy;
+        note.rot += note.spin;
+        if (note.x < -80) note.x = canvas.width + 60;
+        if (note.x > canvas.width + 80) note.x = -60;
+        if (note.y < -80) note.y = canvas.height + 60;
+        if (note.y > canvas.height + 80) note.y = -60;
+        const width = note.sprite.width * note.scale;
+        const height = note.sprite.height * note.scale;
+        ctx.save();
+        ctx.translate(note.x, note.y);
+        ctx.rotate(note.rot);
+        ctx.globalAlpha = note.alpha;
+        ctx.drawImage(note.sprite, -width / 2, -height / 2, width, height);
+        ctx.restore();
+      }
+      frame = window.requestAnimationFrame(paint);
+    };
+    resize();
+    window.addEventListener("resize", resize);
+    window.addEventListener("pointermove", move, { passive: true });
+    frame = window.requestAnimationFrame(paint);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener("resize", resize);
+      window.removeEventListener("pointermove", move);
+    };
+  }, []);
+  return (
+    <div className="pointer-events-none fixed inset-0 -z-10" aria-hidden="true">
+      <div className="room-lamp absolute inset-0" />
+      <div className="room-grooves absolute inset-[-15%]" />
+      <canvas ref={dustRef} className="absolute inset-0 h-full w-full" />
+    </div>
+  );
+}
 
 function formatClock(ms: number): string {
   const total = Math.round(ms / 1000);
@@ -43,6 +196,7 @@ function Home() {
   const [armPose, setArmPose] = useState<"cue" | "skip">("cue");
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const locked = useRef(false);
+  const verdicts = useRef(new Map<string, { fits: boolean; reason: string }>());
   const paused = useRef(false);
   const daily = todaysPrompts();
   const prompts = practice ? promptsForDay(daily[0].dayIndex + 11) : daily;
@@ -82,6 +236,8 @@ function Home() {
   useEffect(() => {
     if (phase !== "play") return;
     const q = query.trim();
+    const secret = SECRETS[q.toLowerCase()];
+    if (secret) murmur(secret);
     if (q.length < 2) {
       setResults([]);
       setSearching(false);
@@ -142,10 +298,7 @@ function Home() {
     locked.current = true;
     paused.current = false;
     stopPreview();
-    if (track) {
-      setArmPose("cue");
-      setDropKey((key) => key + 1);
-    }
+    if (track) setArmPose("cue");
     const prompt = prompts[step].text;
     const pick: SavedPick = track
       ? (() => {
@@ -196,17 +349,45 @@ function Home() {
     paused.current = true;
     setCheckingId(track.id);
     setRejectNote("");
+    setArmPose("cue");
+    setDropKey((key) => key + 1);
+    const prompt = prompts[step].text;
+    const local = durationMiss(prompt, track.durationMs);
+    if (local) {
+      paused.current = false;
+      setArmPose("skip");
+      setSkipKey((key) => key + 1);
+      setRejectNote(`${track.title} — ${local}`);
+      setCheckingId(null);
+      return;
+    }
+    const memoryKey = `${prompt}|${track.artist}|${track.title}`.toLowerCase();
+    const remembered = verdicts.current.get(memoryKey);
+    if (!remembered && checksLeft(dateKey) <= 0) {
+      paused.current = false;
+      setArmPose("skip");
+      setSkipKey((key) => key + 1);
+      setRejectNote("That's the fit-check limit for today. Come back tomorrow.");
+      setCheckingId(null);
+      return;
+    }
+    if (!remembered) spendCheck(dateKey);
     try {
-      const verdict = await judgeFit({
-        data: {
-          prompt: prompts[step].text,
-          title: track.title,
-          artist: track.artist,
-          album: track.album,
-          durationMs: track.durationMs,
-          year: track.year,
-        },
-      });
+      const verdict =
+        remembered ??
+        (await judgeFit({
+          data: {
+            prompt,
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            durationMs: track.durationMs,
+            year: track.year,
+          },
+        }));
+      if (!verdict.reason.startsWith("Couldn't") && !verdict.reason.includes("unavailable")) {
+        verdicts.current.set(memoryKey, verdict);
+      }
       if (locked.current) return;
       if (!verdict.fits) {
         paused.current = false;
@@ -239,9 +420,13 @@ function Home() {
 
   const already = save?.today?.date === dateKey ? save.today : null;
   const scoreMax = PROMPTS_PER_DAY * TIERS.grail.points;
+  const nextLead = promptsForDay(daily[0].dayIndex + 1)[0].text;
+  const late = new Date().getHours() >= 23 || new Date().getHours() < 5;
+  const streakLabel = save && save.streak > 0 ? `${save.streak}-day streak` : "Daily";
 
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-lg flex-col px-5 pt-8 pb-[max(2rem,env(safe-area-inset-bottom))]">
+    <main className="relative z-10 mx-auto flex min-h-screen w-full max-w-lg flex-col px-5 pt-8 pb-[max(2rem,env(safe-area-inset-bottom))]">
+      <ListeningRoom />
       <header className="mb-8 flex items-center justify-between">
         <button
           type="button"
@@ -255,17 +440,32 @@ function Home() {
         >
           Deep Cut
         </button>
-        <p className="text-sm text-muted">{save && save.streak > 0 ? `${save.streak}-day streak` : "Daily"}</p>
+        <button
+          type="button"
+          onClick={() =>
+            murmur(
+              save && save.streak > 0
+                ? (pressingNote(save.streak) ?? "Come back tomorrow. The groove is still warm.")
+                : "The first drop is the one that counts.",
+            )
+          }
+          className="text-sm text-muted"
+        >
+          {streakLabel}
+        </button>
       </header>
 
       {whisper && <p className="-mt-4 mb-4 text-center text-sm text-accent">{whisper}</p>}
 
       {phase === "lobby" && (
         <Lobby
-          day={dayLabel(prompts[0].dayIndex)}
+          day={new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}
           already={already}
           streak={save?.streak ?? 0}
           best={save?.best ?? 0}
+          grails={save?.grails ?? []}
+          nextLead={nextLead}
+          late={late}
           onStart={() => start(false)}
           onPractice={() => start(true)}
           onReview={() => {
@@ -391,14 +591,15 @@ function Home() {
                     type="button"
                     disabled={checkingId !== null}
                     onClick={() => void choose(track)}
-                    className="flex min-w-0 flex-1 items-center rounded-card border border-line bg-surface px-3 py-2 text-left disabled:opacity-60"
+                    onPointerMove={followPointer}
+                    className="track-glow flex min-w-0 flex-1 items-center rounded-card border border-line bg-surface px-3 py-2 text-left disabled:opacity-60"
                   >
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-fg">{track.title}</span>
                       <span className="block truncate text-sm text-muted">
                         {track.artist}
                         {track.durationMs ? ` · ${formatClock(track.durationMs)}` : ""}
-                        {checkingId === track.id ? " · checking…" : ""}
+                        {checkingId === track.id ? " · dropping…" : ""}
                       </span>
                     </span>
                   </button>
@@ -419,6 +620,7 @@ function Home() {
           streak={practice ? 0 : (save?.streak ?? 0)}
           best={save?.best ?? 0}
           practice={practice}
+          nextLead={nextLead}
           copied={copied}
           onCopy={() => {
             const score = picks.reduce((sum, pick) => sum + pick.points, 0);
@@ -432,6 +634,7 @@ function Home() {
             void navigator.clipboard.writeText(lines.join("\n")).then(() => setCopied(true));
           }}
           onLobby={() => setPhase("lobby")}
+          onWhisper={murmur}
         />
       )}
     </main>
@@ -448,7 +651,14 @@ function NeedleMark({
   onWeight: () => void;
 }) {
   return (
-    <div className="relative mx-auto h-36 w-36">
+    <div
+      className="record-tilt relative mx-auto h-36 w-36"
+      onPointerMove={(event) => followPointer(event, true)}
+      onPointerLeave={(event) => {
+        event.currentTarget.style.setProperty("--rx", "0deg");
+        event.currentTarget.style.setProperty("--ry", "0deg");
+      }}
+    >
       <button type="button" onClick={onDrop} disabled={!onDrop} className="block disabled:cursor-default" aria-label="Drop the needle">
         <svg viewBox="0 0 160 160" className="h-36 w-36" aria-hidden="true">
           <circle cx="80" cy="88" r="52" fill="var(--color-surface-2)" />
@@ -542,6 +752,9 @@ function Lobby({
   already,
   streak,
   best,
+  grails,
+  nextLead,
+  late,
   onStart,
   onPractice,
   onReview,
@@ -551,6 +764,9 @@ function Lobby({
   already: Save["today"];
   streak: number;
   best: number;
+  grails: Save["grails"];
+  nextLead: string;
+  late: boolean;
   onStart: () => void;
   onPractice: () => void;
   onReview: () => void;
@@ -563,6 +779,8 @@ function Lobby({
     vault: "Out of print, or close to it.",
     grail: "If you know, you know.",
   };
+  const quote = quoteForDay();
+  const [notes, setNotes] = useState(0);
   return (
     <section className="flex flex-1 flex-col">
       <NeedleMark
@@ -570,8 +788,33 @@ function Lobby({
         onSpindle={() => onWhisper("Pressed at 33⅓. The label just says Deep Cut.")}
         onWeight={() => onWhisper("Counterweight. Tracking force: a light hand.")}
       />
-      <p className="mt-2 text-center text-sm tracking-wide text-accent uppercase">{day}</p>
+      <button
+        type="button"
+        onClick={() => onWhisper("Twenty-eight days, then the calendar flips.")}
+        className="mt-2 self-center text-sm tracking-wide text-accent uppercase"
+      >
+        {day}
+      </button>
       <h1 className="mt-3 text-center font-display text-4xl leading-tight text-fg">Drop the needle.</h1>
+      <figure className="mt-4 text-center">
+        <blockquote className="font-display text-lg leading-snug text-fg">“{quote.line}”</blockquote>
+        <figcaption className="mt-1 text-sm text-muted">
+          {quote.song}
+          <button
+            type="button"
+            aria-label="Play a note"
+            onClick={() => {
+              playKey(392);
+              const next = notes + 1;
+              setNotes(next);
+              if (next === 3) onWhisper("There's a room in the back if you want to make one.");
+            }}
+            className="ml-2 text-accent"
+          >
+            ♪
+          </button>
+        </figcaption>
+      </figure>
       <p className="mt-3 text-center text-base leading-relaxed text-muted">
         Four prompts. Twenty-five seconds each. A track only counts if it actually fits. Household names stay
         on the surface. Quieter catalog cuts go deeper.
@@ -593,14 +836,39 @@ function Lobby({
           </li>
         ))}
       </ul>
+      {late && <p className="mt-3 text-center text-sm text-accent">Late pressing. The building is quiet.</p>}
+      {grails.length > 0 && (
+        <div className="mt-6">
+          <button type="button" onClick={() => onWhisper("The shelf keeps what almost nobody else found.")} className="text-sm text-muted">
+            The shelf
+          </button>
+          <ul className="mt-2 flex gap-2">
+            {grails.map((grail) => (
+              <li key={grail.trackId}>
+                <button
+                  type="button"
+                  onClick={() => onWhisper(`${grail.title} — ${grail.artist}`)}
+                  className="block size-12 overflow-hidden rounded-xl border border-line"
+                >
+                  {grail.art ? (
+                    <img src={grail.art} alt="" className="size-12 object-cover" />
+                  ) : (
+                    <span className="grid size-12 place-items-center bg-surface-2 text-xs text-accent">HG</span>
+                  )}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {streak > 0 && (
         <p className="mt-4 text-center text-sm text-muted">
           Soft streak: {streak} day{streak === 1 ? "" : "s"}. Best score: {best}.
+          {pressingNote(streak) ? ` ${pressingNote(streak)}` : ""}
         </p>
       )}
-      {streak === 0 && best > 0 && (
-        <p className="mt-4 text-center text-sm text-muted">Best score: {best}.</p>
-      )}
+      {streak === 0 && best > 0 && <p className="mt-4 text-center text-sm text-muted">Best score: {best}.</p>}
+      {already && <p className="mt-3 text-center text-sm text-muted">Tomorrow starts with “{nextLead}”.</p>}
       <div className="mt-auto flex flex-col gap-3 pt-8">
         {already ? (
           <>
@@ -630,6 +898,9 @@ function Lobby({
             </button>
           </>
         )}
+        <Link to="/studio" className="rounded-card border border-line px-4 py-3 text-center text-fg">
+          Try making your own song
+        </Link>
       </div>
     </section>
   );
@@ -641,33 +912,48 @@ function Results({
   streak,
   best,
   practice,
+  nextLead,
   copied,
   onCopy,
   onLobby,
+  onWhisper,
 }: {
   picks: SavedPick[];
   scoreMax: number;
   streak: number;
   best: number;
   practice: boolean;
+  nextLead: string;
   copied: boolean;
   onCopy: () => void;
   onLobby: () => void;
+  onWhisper: (text: string) => void;
 }) {
   const score = picks.reduce((sum, pick) => sum + pick.points, 0);
   const [catalog, setCatalog] = useState(false);
+  const empty = picks.every((pick) => pick.missed);
+  const note = pressingNote(streak);
   return (
     <section className="flex flex-1 flex-col gap-4">
       <p className="text-sm text-accent">{practice ? "Practice crate" : "Today’s crate"}</p>
-      <button type="button" onClick={() => setCatalog((open) => !open)} className="text-left font-display text-4xl text-fg">
+      <button
+        type="button"
+        onClick={() => {
+          setCatalog((open) => !open);
+          if (score === 400) onWhisper("The whole shelf. That does not happen.");
+          else if (empty) onWhisper("An empty crate. Tomorrow is a fresh record.");
+        }}
+        className="text-left font-display text-4xl text-fg"
+      >
         {catalog ? `DC-${String(score).padStart(3, "0")}` : score}
         <span className="text-2xl text-muted"> / {catalog ? "cat." : scoreMax}</span>
       </button>
       <p className="text-sm text-muted">
         {practice
           ? "Practice doesn’t touch your streak or today’s score."
-          : `${streak > 0 ? `${streak}-day streak. ` : ""}${best > 0 ? `Best ${best}. ` : ""}Every locked track passed the prompt.`}
+          : `${streak > 0 ? `${streak}-day streak. ` : ""}${best > 0 ? `Best ${best}. ` : ""}${note ? `${note} ` : ""}Every locked track passed the prompt.`}
       </p>
+      {!practice && <p className="text-sm text-muted">Tomorrow starts with “{nextLead}”.</p>}
       <ul className="flex flex-col gap-3">
         {picks.map((pick, index) => (
           <li

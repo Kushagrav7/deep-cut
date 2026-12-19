@@ -4,6 +4,7 @@ import { durationMiss } from "./duration";
 export type FitVerdict = { fits: boolean; reason: string };
 
 const cache = new Map<string, FitVerdict>();
+const pending = new Map<string, Promise<FitVerdict>>();
 
 export const judgeFit = createServerFn({ method: "POST" })
   .validator(
@@ -30,15 +31,31 @@ export const judgeFit = createServerFn({ method: "POST" })
     const key = `${data.prompt}|${data.artist}|${data.title}`.toLowerCase();
     const hit = cache.get(key);
     if (hit) return hit;
+    const inflight = pending.get(key);
+    if (inflight) return inflight;
 
-    const apiKey = process.env.XAI_API_KEY;
-    if (!apiKey) {
+    const job = askModel(data, key);
+    pending.set(key, job);
+    try {
+      return await job;
+    } finally {
+      pending.delete(key);
+    }
+  });
+
+async function askModel(
+  data: { prompt: string; title: string; artist: string; album: string; durationMs: number; year: number | null },
+  key: string,
+): Promise<FitVerdict> {
+  const apiKey = process.env.XAI_API_KEY;
+  if (!apiKey) {
       return { fits: false, reason: "Fit check is unavailable right now. Try again in a moment." };
     }
 
     const seconds = data.durationMs ? Math.round(data.durationMs / 1000) : null;
     const res = await fetch("https://api.x.ai/v1/chat/completions", {
       method: "POST",
+      signal: AbortSignal.timeout(8000),
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
@@ -46,7 +63,7 @@ export const judgeFit = createServerFn({ method: "POST" })
       body: JSON.stringify({
         model: "grok-4.5",
         temperature: 0,
-        max_tokens: 120,
+        max_tokens: 60,
         messages: [
           {
             role: "system",
@@ -83,7 +100,12 @@ export const judgeFit = createServerFn({ method: "POST" })
         verdict = { fits: false, reason: "Couldn't read the check. Try another track." };
       }
     }
-    if (cache.size > 200) cache.clear();
-    cache.set(key, verdict);
+    if (verdict.fits || match) {
+      if (cache.size > 400) {
+        const oldest = cache.keys().next().value;
+        if (oldest) cache.delete(oldest);
+      }
+      cache.set(key, verdict);
+    }
     return verdict;
-  });
+}
