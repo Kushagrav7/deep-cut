@@ -596,6 +596,9 @@ function Lobby({
             </button>
           </>
         )}
+        <a href="/deep-cut.zip" download="deep-cut.zip" className="text-center text-sm text-accent underline">
+          Download the project
+        </a>
       </div>
     </section>
   );
