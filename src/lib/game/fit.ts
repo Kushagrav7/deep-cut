@@ -1,20 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
+import { durationMiss } from "./duration";
 
 export type FitVerdict = { fits: boolean; reason: string };
 
 const cache = new Map<string, FitVerdict>();
-
-function localDurationMiss(prompt: string, durationMs: number): string | null {
-  if (!durationMs) return null;
-  const clock = prompt.match(/under\s+(\d+):(\d+)/i);
-  const minutes = prompt.match(/under\s+(\d+)\s+minutes?/i);
-  let limitMs = 0;
-  if (clock) limitMs = (Number(clock[1]) * 60 + Number(clock[2])) * 1000;
-  else if (minutes) limitMs = Number(minutes[1]) * 60 * 1000;
-  if (!limitMs || durationMs <= limitMs) return null;
-  const shown = `${Math.floor(durationMs / 60000)}:${String(Math.round((durationMs % 60000) / 1000)).padStart(2, "0")}`;
-  return `That recording is ${shown}, which is over the limit.`;
-}
 
 export const judgeFit = createServerFn({ method: "POST" })
   .validator(
@@ -35,7 +24,7 @@ export const judgeFit = createServerFn({ method: "POST" })
     }),
   )
   .handler(async ({ data }): Promise<FitVerdict> => {
-    const quick = localDurationMiss(data.prompt, data.durationMs);
+    const quick = durationMiss(data.prompt, data.durationMs);
     if (quick) return { fits: false, reason: quick };
 
     const key = `${data.prompt}|${data.artist}|${data.title}`.toLowerCase();
