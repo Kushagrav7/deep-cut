@@ -1,15 +1,22 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Disc3, Play, RotateCcw, Search } from "lucide-react";
-import { judgeFit } from "@/lib/game/fit";
-import { checksLeft, spendCheck } from "@/lib/game/checks";
+import gsap from "gsap";
+import { localFit } from "@/lib/game/local-fit";
+import { allowLocalDay, allowSession } from "@/lib/game/web-limit";
+import { commitPlayed, loadPlayed } from "@/lib/game/played";
 import { durationMiss } from "@/lib/game/duration";
-import { promptsForDay, PROMPTS_PER_DAY, SECONDS, todayKey, todaysPrompts } from "@/lib/game/prompts";
-import { quoteForDay } from "@/lib/game/quotes";
+import { promptsForDay, PROMPTS_PER_DAY, SECONDS, todayKey, todaysPrompts, type DailyPrompt } from "@/lib/game/prompts";
+import { loadDayPrompts, suggestPrompt } from "@/lib/game/suggest";
 import { searchTracks, type CatalogTrack } from "@/lib/game/search";
+import { dayAnswers, type Choice } from "@/lib/game/choices";
+import { comparePick } from "@/lib/game/rank";
+import { roomBoards } from "@/lib/game/room-board";
+import type { RoomBoard } from "@/lib/game/room";
+import { throwbackFacts, throwbackForDay } from "@/lib/game/throwback";
 import { TIERS, tierForTrack, type TierId } from "@/lib/game/score";
+import { todayBoard } from "@/lib/game/scores";
 import { commitDay, loadSave, pressingNote, type SavedPick, type Save } from "@/lib/game/storage";
-import { playKey } from "@/lib/studio/engine";
 
 export const Route = createFileRoute("/")({ component: Home });
 
@@ -90,17 +97,40 @@ function ListeningRoom() {
       cropped.getContext("2d")?.drawImage(sheet, minX, minY, width, height, 0, 0, width, height);
       return cropped;
     });
-    const notes = Array.from({ length: 14 }, (_, index) => ({
-      sprite: sprites[index % sprites.length],
-      x: Math.random() * window.innerWidth,
-      y: Math.random() * window.innerHeight,
-      vx: (Math.random() - 0.5) * 0.35,
-      vy: (Math.random() - 0.5) * 0.28,
-      rot: Math.random() * Math.PI,
-      spin: (Math.random() - 0.5) * 0.004,
-      scale: 0.28 + Math.random() * 0.18,
-      alpha: 0.5 + Math.random() * 0.4,
-    }));
+    const notes: {
+      sprite: HTMLCanvasElement;
+      x: number;
+      y: number;
+      vx: number;
+      vy: number;
+      rot: number;
+      spin: number;
+      scale: number;
+      alpha: number;
+    }[] = [];
+    const spawn = (x: number, y: number) => {
+      for (let i = 0; i < 8; i += 1) {
+        const angle = (Math.PI * 2 * i) / 8 + Math.random() * 0.5;
+        const speed = 1.1 + Math.random() * 1.6;
+        notes.push({
+          sprite: sprites[i % sprites.length],
+          x,
+          y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 0.6,
+          rot: Math.random() * Math.PI,
+          spin: (Math.random() - 0.5) * 0.03,
+          scale: 0.28 + Math.random() * 0.2,
+          alpha: 0.75,
+        });
+      }
+      while (notes.length > 32) notes.shift();
+    };
+    const burst = (event: Event) => {
+      const detail = (event as CustomEvent<{ x: number; y: number }>).detail;
+      if (!detail) return;
+      spawn(detail.x, detail.y);
+    };
     let pointerX = -9999;
     let pointerY = -9999;
     let frame = 0;
@@ -148,11 +178,13 @@ function ListeningRoom() {
     resize();
     window.addEventListener("resize", resize);
     window.addEventListener("pointermove", move, { passive: true });
+    window.addEventListener("deep-cut-burst", burst);
     frame = window.requestAnimationFrame(paint);
     return () => {
       window.cancelAnimationFrame(frame);
       window.removeEventListener("resize", resize);
       window.removeEventListener("pointermove", move);
+      window.removeEventListener("deep-cut-burst", burst);
     };
   }, []);
   return (
@@ -188,7 +220,6 @@ function Home() {
   const [copied, setCopied] = useState(false);
   const [whisper, setWhisper] = useState("");
   const [dustOn, setDustOn] = useState(true);
-  const [logoTaps, setLogoTaps] = useState(0);
   const whisperTimer = useRef(0);
   const [spinning, setSpinning] = useState(false);
   const [dropKey, setDropKey] = useState(0);
@@ -196,14 +227,50 @@ function Home() {
   const [armPose, setArmPose] = useState<"cue" | "skip">("cue");
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const locked = useRef(false);
-  const verdicts = useRef(new Map<string, { fits: boolean; reason: string }>());
   const paused = useRef(false);
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
   const daily = todaysPrompts();
-  const prompts = practice ? promptsForDay(daily[0].dayIndex + 11) : daily;
+  const [pack, setPack] = useState<{ today: string[]; tomorrow: string[] } | null>(null);
+  const prompts: DailyPrompt[] =
+    !practice && pack?.today.length === PROMPTS_PER_DAY
+      ? pack.today.map((text, index) => ({ dayIndex: daily[0].dayIndex, index, text }))
+      : practice
+        ? promptsForDay(daily[0].dayIndex + 11)
+        : daily;
 
   useEffect(() => {
     setSave(loadSave());
-  }, []);
+    let gone = false;
+    loadPlayed({ data: { day: dateKey } })
+      .then((session) => {
+        if (gone || !session.played) return;
+        setSave((prev) => {
+          const base = prev ?? loadSave();
+          if (base.today?.date === dateKey) return base;
+          return {
+            ...base,
+            today: { date: dateKey, picks: session.picks as SavedPick[], score: session.score },
+          };
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      gone = true;
+    };
+  }, [dateKey]);
+
+  useEffect(() => {
+    let gone = false;
+    loadDayPrompts({ data: { day: dateKey } })
+      .then((next) => {
+        if (!gone && phaseRef.current !== "play") setPack(next);
+      })
+      .catch(() => undefined);
+    return () => {
+      gone = true;
+    };
+  }, [dateKey]);
 
   useEffect(() => {
     if (phase !== "play") return;
@@ -246,14 +313,21 @@ function Home() {
     }
     setSearching(true);
     const handle = window.setTimeout(() => {
+      if (!allowSession("search", 60_000, 20) || !allowLocalDay("search", dateKey, 120)) {
+        setResults([]);
+        setSearching(false);
+        setSearchError("Easy. Give the search a second.");
+        return;
+      }
       searchTracks({ data: { q } })
         .then((rows) => {
           setResults(rows);
           setSearchError(rows.length ? "" : "Nothing under that name.");
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           setResults([]);
-          setSearchError("Search is unavailable. Try again.");
+          const message = error instanceof Error ? error.message : "";
+          setSearchError(message.includes("slow") ? "Easy. Give the search a second." : "Search is unavailable. Try again.");
         })
         .finally(() => setSearching(false));
     }, 220);
@@ -282,14 +356,37 @@ function Home() {
     void audio.play().catch(() => setSpinning(false));
   }
 
-  function finish(nextPicks: SavedPick[]) {
+  async function finish(nextPicks: SavedPick[]) {
     stopPreview();
     const score = nextPicks.reduce((sum, pick) => sum + pick.points, 0);
     if (!practice) {
-      const next = commitDay(dateKey, nextPicks, score);
-      setSave(next);
+      const result = await commitPlayed({
+        data: {
+          day: dateKey,
+          picks: nextPicks.map((pick) => ({
+            prompt: pick.prompt,
+            trackId: pick.trackId,
+            title: pick.title,
+            artist: pick.artist,
+            art: pick.art,
+            missed: pick.missed,
+            durationMs: 0,
+            year: null,
+          })),
+        },
+      }).catch(() => null);
+      const saved = result?.picks?.length ? (result.picks as SavedPick[]) : nextPicks;
+      const savedScore = result?.score ?? score;
+      if (result?.ok !== false) {
+        setSave(commitDay(dateKey, saved, savedScore));
+        setPicks(saved);
+      } else {
+        setPicks(nextPicks);
+        if (result?.message) murmur(result.message);
+      }
+    } else {
+      setPicks(nextPicks);
     }
-    setPicks(nextPicks);
     setPhase("results");
   }
 
@@ -361,50 +458,30 @@ function Home() {
       setCheckingId(null);
       return;
     }
-    const memoryKey = `${prompt}|${track.artist}|${track.title}`.toLowerCase();
-    const remembered = verdicts.current.get(memoryKey);
-    if (!remembered && checksLeft(dateKey) <= 0) {
+    const verdict = localFit(prompt, track.title, track.artist, track.durationMs, track.year);
+    if (!verdict.fits) {
       paused.current = false;
       setArmPose("skip");
       setSkipKey((key) => key + 1);
-      setRejectNote("That's the fit-check limit for today. Come back tomorrow.");
+      setRejectNote(`${track.title} — ${verdict.reason}`);
       setCheckingId(null);
       return;
     }
-    if (!remembered) spendCheck(dateKey);
-    try {
-      const verdict =
-        remembered ??
-        (await judgeFit({
-          data: {
-            prompt,
-            title: track.title,
-            artist: track.artist,
-            album: track.album,
-            durationMs: track.durationMs,
-            year: track.year,
-          },
-        }));
-      if (!verdict.reason.startsWith("Couldn't") && !verdict.reason.includes("unavailable")) {
-        verdicts.current.set(memoryKey, verdict);
-      }
-      if (locked.current) return;
-      if (!verdict.fits) {
-        paused.current = false;
-        setArmPose("skip");
-        setSkipKey((key) => key + 1);
-        setRejectNote(`${track.title} — ${verdict.reason}`);
-        setCheckingId(null);
-        return;
-      }
-      lock(track, verdict.reason);
-    } catch {
-      if (!locked.current) {
-        paused.current = false;
-        setRejectNote("Couldn't check that track. Try it again.");
-        setCheckingId(null);
-      }
-    }
+    lock(track, verdict.reason);
+  }
+
+  function leavePractice() {
+    stopPreview();
+    locked.current = true;
+    paused.current = true;
+    setPractice(false);
+    setPicks([]);
+    setStep(0);
+    setQuery("");
+    setResults([]);
+    setRejectNote("");
+    setCheckingId(null);
+    setPhase("lobby");
   }
 
   function start(nextPractice: boolean) {
@@ -420,22 +497,17 @@ function Home() {
 
   const already = save?.today?.date === dateKey ? save.today : null;
   const scoreMax = PROMPTS_PER_DAY * TIERS.grail.points;
-  const nextLead = promptsForDay(daily[0].dayIndex + 1)[0].text;
+  const nextLead = pack?.tomorrow[0] ?? promptsForDay(daily[0].dayIndex + 1)[0].text;
   const late = new Date().getHours() >= 23 || new Date().getHours() < 5;
   const streakLabel = save && save.streak > 0 ? `${save.streak}-day streak` : "Daily";
 
   return (
-    <main className="relative z-10 mx-auto flex min-h-screen w-full max-w-lg flex-col px-5 pt-8 pb-[max(2rem,env(safe-area-inset-bottom))]">
+    <main className="relative z-10 mx-auto flex min-h-dvh w-full max-w-lg flex-col px-5 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pt-8 sm:pb-[max(2rem,env(safe-area-inset-bottom))]">
       <ListeningRoom />
-      <header className="mb-8 flex items-center justify-between">
+      <header className="mb-3 flex items-center justify-between sm:mb-8">
         <button
           type="button"
-          onClick={() => {
-            const next = logoTaps + 1;
-            setLogoTaps(next);
-            if (next === 4) murmur("Almost at the run-out.");
-            if (next === 7) murmur("Run-out groove: a very good ear.");
-          }}
+          onClick={leavePractice}
           className="font-display text-lg tracking-tight text-fg"
         >
           Deep Cut
@@ -480,7 +552,16 @@ function Home() {
       )}
 
       {phase === "play" && (
-        <section className="flex flex-1 flex-col gap-5">
+      <section className="flex flex-1 flex-col gap-3 sm:gap-5">
+          {practice && (
+            <button
+              type="button"
+              onClick={leavePractice}
+              className="self-start rounded-card border border-line px-3 py-2 text-sm text-fg"
+            >
+              Leave practice
+            </button>
+          )}
           <div className="flex items-center justify-between text-sm text-muted">
             <span>
               Prompt {step + 1} of {prompts.length}
@@ -499,7 +580,7 @@ function Home() {
           >
             <div className="h-full bg-accent" style={{ width: `${(secondsLeft / SECONDS) * 100}%` }} />
           </div>
-          <h1 className="font-display text-3xl leading-tight text-fg">{prompts[step].text}</h1>
+          <h1 className="font-display text-2xl leading-tight text-fg sm:text-3xl">{prompts[step].text}</h1>
           <Turntable
             spinning={spinning}
             dropKey={dropKey}
@@ -608,7 +689,7 @@ function Home() {
             ))}
           </ul>
           <p className="mt-auto text-sm text-muted">
-            Tap a row to submit. Tap the sleeve to hear a short preview. The clock pauses while a track is checked.
+            Tap a row to submit. Tap the sleeve to hear a short preview. Length and year are checked on the spot.
           </p>
         </section>
       )}
@@ -621,6 +702,8 @@ function Home() {
           best={save?.best ?? 0}
           practice={practice}
           nextLead={nextLead}
+          day={dateKey}
+          prompts={prompts.map((prompt) => prompt.text)}
           copied={copied}
           onCopy={() => {
             const score = picks.reduce((sum, pick) => sum + pick.points, 0);
@@ -633,7 +716,10 @@ function Home() {
             ];
             void navigator.clipboard.writeText(lines.join("\n")).then(() => setCopied(true));
           }}
-          onLobby={() => setPhase("lobby")}
+          onLobby={() => {
+            setPractice(false);
+            setPhase("lobby");
+          }}
           onWhisper={murmur}
         />
       )}
@@ -650,23 +736,42 @@ function NeedleMark({
   onSpindle: () => void;
   onWeight: () => void;
 }) {
+  const [spinKey, setSpinKey] = useState(0);
+  const [color, setColor] = useState(0);
+  const colors = ["var(--color-accent)", "var(--color-fg)", "var(--color-rust)", "#7eb8c9"];
+  function spin(event: { clientX: number; clientY: number }) {
+    setSpinKey((key) => key + 1);
+    setColor((current) => (current + 1) % colors.length);
+    window.dispatchEvent(new CustomEvent("deep-cut-burst", { detail: { x: event.clientX, y: event.clientY } }));
+  }
   return (
     <div
-      className="record-tilt relative mx-auto h-36 w-36"
+      className="record-tilt relative mx-auto h-28 w-28 sm:h-36 sm:w-36"
       onPointerMove={(event) => followPointer(event, true)}
       onPointerLeave={(event) => {
         event.currentTarget.style.setProperty("--rx", "0deg");
         event.currentTarget.style.setProperty("--ry", "0deg");
       }}
     >
-      <button type="button" onClick={onDrop} disabled={!onDrop} className="block disabled:cursor-default" aria-label="Drop the needle">
-        <svg viewBox="0 0 160 160" className="h-36 w-36" aria-hidden="true">
+      <button
+        type="button"
+        onClick={(event) => {
+          spin(event);
+          onDrop?.();
+        }}
+        className="block"
+        aria-label={onDrop ? "Drop the needle" : "Spin the record"}
+      >
+        <svg viewBox="0 0 160 160" className="h-28 w-28 sm:h-36 sm:w-36" aria-hidden="true">
           <circle cx="80" cy="88" r="52" fill="var(--color-surface-2)" />
-          <circle cx="80" cy="88" r="36" fill="none" stroke="var(--color-line)" strokeWidth="2" />
-          <circle cx="80" cy="88" r="18" fill="var(--color-bg)" />
-          <circle cx="80" cy="88" r="4" fill="var(--color-accent)" />
+          <g key={spinKey} className={spinKey ? "record-spin" : undefined}>
+            <circle cx="80" cy="88" r="36" fill="none" stroke={colors[color]} strokeWidth="2" />
+            <circle cx="80" cy="88" r="28" fill="none" stroke="var(--color-line)" strokeWidth="1.5" />
+            <circle cx="80" cy="88" r="18" fill="var(--color-bg)" />
+          </g>
+          <circle cx="80" cy="88" r="4" fill={colors[color]} />
           <g className="needle">
-            <line x1="118" y1="28" x2="84" y2="84" stroke="var(--color-accent)" strokeWidth="3" strokeLinecap="round" />
+            <line x1="118" y1="28" x2="84" y2="84" stroke={colors[color]} strokeWidth="3" strokeLinecap="round" />
             <circle cx="118" cy="28" r="5" fill="var(--color-rust)" />
           </g>
         </svg>
@@ -674,7 +779,11 @@ function NeedleMark({
       <button
         type="button"
         aria-label="Spindle"
-        onClick={onSpindle}
+        onClick={(event) => {
+          event.stopPropagation();
+          spin(event);
+          onSpindle();
+        }}
         className="absolute top-[55%] left-1/2 size-6 -translate-x-1/2 -translate-y-1/2 rounded-full"
       />
       <button
@@ -709,8 +818,8 @@ function Turntable({
   onDust: () => void;
 }) {
   return (
-    <div className="relative mx-auto h-24 w-40">
-      <svg viewBox="0 0 160 96" className="h-24 w-40" aria-hidden="true">
+    <div className="relative mx-auto h-16 w-28 sm:h-24 sm:w-40">
+      <svg viewBox="0 0 160 96" className="h-16 w-28 sm:h-24 sm:w-40" aria-hidden="true">
         <circle cx="46" cy="48" r="40" fill="var(--color-surface)" />
         <g className={spinning ? "vinyl-spin" : undefined} style={{ transformOrigin: "46px 48px" }}>
           <circle cx="46" cy="48" r="33" fill="var(--color-surface-2)" />
@@ -747,6 +856,142 @@ function Turntable({
   );
 }
 
+function Throwback() {
+  const song = throwbackForDay();
+  const facts = throwbackFacts(song);
+  const [preview, setPreview] = useState<string | null>(null);
+  const [listen, setListen] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const audio = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    let gone = false;
+    searchTracks({ data: { q: song.query } })
+      .then((rows) => {
+        if (gone) return;
+        const row = rows.find((item) => item.preview || item.listen) ?? rows[0];
+        setPreview(row?.preview ?? null);
+        setListen(row?.listen ?? null);
+      })
+      .catch(() => {
+        if (!gone) {
+          setPreview(null);
+          setListen(null);
+        }
+      })
+      .finally(() => {
+        if (!gone) setReady(true);
+      });
+    return () => {
+      gone = true;
+      audio.current?.pause();
+    };
+  }, [song.query]);
+
+  function toggle() {
+    if (!preview) return;
+    if (playing) {
+      audio.current?.pause();
+      setPlaying(false);
+      return;
+    }
+    const clip = new Audio(preview);
+    audio.current = clip;
+    clip.onended = () => setPlaying(false);
+    setPlaying(true);
+    void clip.play().catch(() => setPlaying(false));
+  }
+
+  return (
+    <figure className="mt-4 rounded-card border border-line bg-surface px-4 py-3 text-left">
+      <figcaption className="text-xs tracking-wide text-accent uppercase">Throwback · {song.year}</figcaption>
+      <p className="mt-1 font-display text-2xl leading-tight text-fg">{song.title}</p>
+      <p className="text-sm text-muted">{song.artist}</p>
+      <ul className="mt-2 flex flex-col gap-1 text-sm leading-snug text-muted">
+        {facts.map((fact) => (
+          <li key={fact}>{fact}</li>
+        ))}
+      </ul>
+      <div className="mt-3 flex flex-wrap gap-4">
+        <button
+          type="button"
+          onClick={toggle}
+          disabled={!preview}
+          className="text-sm text-accent disabled:text-muted"
+        >
+          {!ready ? "Finding the song…" : preview ? (playing ? "Stop preview" : "Play 30-second preview") : "No preview for this one"}
+        </button>
+        <a
+          href={listen || `https://www.youtube.com/results?search_query=${encodeURIComponent(`${song.title} ${song.artist}`)}`}
+          target="_blank"
+          rel="noreferrer"
+          className="text-sm text-accent"
+        >
+          Play the full song
+        </a>
+      </div>
+    </figure>
+  );
+}
+
+function FieldNote({ pick, rows }: { pick: SavedPick; rows: Choice[] }) {
+  if (pick.missed || !pick.trackId) return null;
+  const { mine, others } = comparePick(rows, pick.prompt, pick.trackId);
+  const you = mine?.picks ?? 1;
+  return (
+    <span className="mt-1 block text-sm text-muted">
+      {you === 1 ? "Only you dropped this so far." : `You and ${you - 1} other${you === 2 ? "" : "s"} dropped this.`}
+      {others.slice(0, 3).map((row) => (
+        <span key={row.trackId} className="mt-1 block">
+          {row.title} · {row.artist} · {row.picks}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function SuggestPrompt() {
+  const [text, setText] = useState("");
+  const [note, setNote] = useState("");
+  const [sending, setSending] = useState(false);
+
+  async function submit(event: { preventDefault: () => void }) {
+    event.preventDefault();
+    if (sending) return;
+    setSending(true);
+    try {
+      const result = await suggestPrompt({ data: { text } });
+      setNote(result.message);
+      if (result.ok) setText("");
+    } catch {
+      setNote("Couldn't save that. Try again.");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="mt-2 flex flex-col gap-2">
+      <label htmlFor="suggest-prompt" className="text-sm text-muted">
+        Suggest a future prompt
+      </label>
+      <input
+        id="suggest-prompt"
+        value={text}
+        maxLength={140}
+        onChange={(event) => setText(event.target.value)}
+        placeholder="A song that mentions a train"
+        className="rounded-card border border-line bg-surface px-3 py-3 text-fg"
+      />
+      <button type="submit" disabled={sending || text.trim().length < 8} className="rounded-card border border-line px-4 py-3 text-fg disabled:text-muted">
+        {sending ? "Saving" : "Add it to the pile"}
+      </button>
+      {note && <p className="text-sm text-muted">{note}</p>}
+    </form>
+  );
+}
+
 function Lobby({
   day,
   already,
@@ -772,6 +1017,7 @@ function Lobby({
   onReview: () => void;
   onWhisper: (text: string) => void;
 }) {
+  const root = useRef<HTMLElement>(null);
   const asides: Record<TierId, string> = {
     surface: "Everyone already owns this one.",
     groove: "Familiar, but not the single.",
@@ -779,50 +1025,73 @@ function Lobby({
     vault: "Out of print, or close to it.",
     grail: "If you know, you know.",
   };
-  const quote = quoteForDay();
-  const [notes, setNotes] = useState(0);
+  useEffect(() => {
+    const node = root.current;
+    if (!node || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const motion = gsap.context(() => {
+      gsap.from("[data-enter]", {
+        y: 14,
+        opacity: 0,
+        duration: 0.5,
+        stagger: 0.06,
+        ease: "power2.out",
+      });
+    }, node);
+    return () => motion.revert();
+  }, []);
   return (
-    <section className="flex flex-1 flex-col">
-      <NeedleMark
-        onDrop={already ? undefined : onStart}
-        onSpindle={() => onWhisper("Pressed at 33⅓. The label just says Deep Cut.")}
-        onWeight={() => onWhisper("Counterweight. Tracking force: a light hand.")}
-      />
-      <button
-        type="button"
-        onClick={() => onWhisper("Twenty-eight days, then the calendar flips.")}
-        className="mt-2 self-center text-sm tracking-wide text-accent uppercase"
-      >
+    <section ref={root} className="flex flex-1 flex-col">
+      <div data-enter>
+        <NeedleMark
+          onDrop={already ? undefined : onStart}
+          onSpindle={() => undefined}
+          onWeight={() => onWhisper("Counterweight. Tracking force: a light hand.")}
+        />
+      </div>
+      <p data-enter className="mt-1 text-center text-sm text-muted">
         {day}
-      </button>
-      <h1 className="mt-3 text-center font-display text-4xl leading-tight text-fg">Drop the needle.</h1>
-      <figure className="mt-4 text-center">
-        <blockquote className="font-display text-lg leading-snug text-fg">“{quote.line}”</blockquote>
-        <figcaption className="mt-1 text-sm text-muted">
-          {quote.song}
+      </p>
+      <h1 data-enter className="mt-1 text-center font-display text-3xl leading-tight text-fg sm:text-4xl">
+        Drop the needle.
+      </h1>
+      <p data-enter className="mt-1 text-center text-sm leading-snug text-muted">
+        Four prompts. Twenty-five seconds each.
+      </p>
+      <div data-enter className="mt-4 flex flex-col gap-2">
+        {already ? (
+          <>
+            <p className="text-center text-sm text-muted">You already played today — {already.score} points.</p>
+            <button
+              type="button"
+              onClick={onReview}
+              className="rounded-card bg-accent px-4 py-3 text-base font-medium text-accent-ink"
+            >
+              See today’s cuts
+            </button>
+          </>
+        ) : (
           <button
             type="button"
-            aria-label="Play a note"
-            onClick={() => {
-              playKey(392);
-              const next = notes + 1;
-              setNotes(next);
-              if (next === 3) onWhisper("There's a room in the back if you want to make one.");
-            }}
-            className="ml-2 text-accent"
+            onClick={onStart}
+            className="rounded-card bg-accent px-4 py-3 text-base font-medium text-accent-ink"
           >
-            ♪
+            Drop the needle
           </button>
-        </figcaption>
-      </figure>
-      <p className="mt-3 text-center text-base leading-relaxed text-muted">
-        Four prompts. Twenty-five seconds each. A track only counts if it actually fits. Household names stay
-        on the surface. Quieter catalog cuts go deeper.
+        )}
+        <div className="grid grid-cols-2 gap-2">
+          <button type="button" onClick={onPractice} className="rounded-card border border-line px-3 py-3 text-sm text-fg">
+            {already ? "Practice another day" : "Practice first"}
+          </button>
+          <Link to="/studio" className="rounded-card border border-line px-3 py-3 text-center text-sm text-fg">
+            Make a song
+          </Link>
+        </div>
+      </div>
+      <p className="mt-6 text-center text-sm leading-relaxed text-muted">
+        A track only counts if it fits. Household names stay on the surface. Quieter cuts go deeper. Previews are short
+        Apple Music clips.
       </p>
-      <p className="mt-3 text-center text-sm leading-relaxed text-muted">
-        Previews are short clips from Apple Music. Your streak and scores stay on this device.
-      </p>
-      <ul className="mt-6 grid grid-cols-2 gap-2 text-sm">
+      <ul className="mt-4 grid grid-cols-2 gap-2 text-sm">
         {(Object.keys(TIERS) as TierId[]).map((id) => (
           <li key={id}>
             <button
@@ -838,7 +1107,7 @@ function Lobby({
       </ul>
       {late && <p className="mt-3 text-center text-sm text-accent">Late pressing. The building is quiet.</p>}
       {grails.length > 0 && (
-        <div className="mt-6">
+        <div className="mt-4">
           <button type="button" onClick={() => onWhisper("The shelf keeps what almost nobody else found.")} className="text-sm text-muted">
             The shelf
           </button>
@@ -869,39 +1138,103 @@ function Lobby({
       )}
       {streak === 0 && best > 0 && <p className="mt-4 text-center text-sm text-muted">Best score: {best}.</p>}
       {already && <p className="mt-3 text-center text-sm text-muted">Tomorrow starts with “{nextLead}”.</p>}
-      <div className="mt-auto flex flex-col gap-3 pt-8">
-        {already ? (
-          <>
-            <p className="text-center text-sm text-muted">You already played today — {already.score} points.</p>
-            <button
-              type="button"
-              onClick={onReview}
-              className="rounded-card bg-accent px-4 py-3 text-base font-medium text-accent-ink"
-            >
-              See today’s cuts
-            </button>
-            <button type="button" onClick={onPractice} className="rounded-card border border-line px-4 py-3 text-fg">
-              Practice another day
-            </button>
-          </>
-        ) : (
-          <>
-            <button
-              type="button"
-              onClick={onStart}
-              className="rounded-card bg-accent px-4 py-3 text-base font-medium text-accent-ink"
-            >
-              Drop the needle
-            </button>
-            <button type="button" onClick={onPractice} className="rounded-card border border-line px-4 py-3 text-fg">
-              Practice first
-            </button>
-          </>
-        )}
-        <Link to="/studio" className="rounded-card border border-line px-4 py-3 text-center text-fg">
-          Try making your own song
-        </Link>
-      </div>
+    </section>
+  );
+}
+
+function RoomAnswers({ prompts, picks }: { prompts: string[]; picks: SavedPick[] }) {
+  const [boards, setBoards] = useState<RoomBoard[] | null>(null);
+  const [open, setOpen] = useState(false);
+  const key = prompts.join("|");
+  useEffect(() => {
+    let gone = false;
+    roomBoards({ data: { prompts } })
+      .then((next) => {
+        if (!gone) setBoards(next);
+      })
+      .catch(() => {
+        if (!gone) setBoards([]);
+      });
+    return () => {
+      gone = true;
+    };
+  }, [key]);
+  if (!boards?.length) return null;
+  return (
+    <section className="flex flex-col gap-4">
+      <h2 className="text-sm text-muted">Songs that fit</h2>
+      {boards.map((board, index) => {
+        const yours = picks[index];
+        const mine = `${yours?.title ?? ""} ${yours?.artist ?? ""}`.toLowerCase();
+        return (
+          <article key={board.prompt} className="flex flex-col gap-2 rounded-card border border-line bg-surface p-3">
+            <p className="text-sm text-muted">{board.prompt}</p>
+            <p className="text-sm text-fg">{board.total.toLocaleString()} different songs in the catalog</p>
+            <p className="text-xs tracking-wide text-accent uppercase">Most obvious fits</p>
+            <ul className="flex flex-col gap-1">
+              {board.common.map((cut) => (
+                <li key={`${cut.title}${cut.artist}`} className="flex items-baseline justify-between gap-3 text-sm">
+                  <span className="min-w-0 truncate text-fg">
+                    {cut.title} <span className="text-muted">· {cut.artist}</span>
+                    {`${cut.title} ${cut.artist}`.toLowerCase() === mine ? " · you" : ""}
+                  </span>
+                  <span className="shrink-0 text-muted">{cut.picks}</span>
+                </li>
+              ))}
+            </ul>
+            {open && (
+              <>
+                <p className="text-xs tracking-wide text-accent uppercase">Almost nobody else</p>
+                <ul className="flex flex-col gap-1">
+                  {board.unique.map((cut) => (
+                    <li key={`${cut.title}${cut.artist}`} className="flex items-baseline justify-between gap-3 text-sm">
+                      <span className="min-w-0 truncate text-fg">
+                        {cut.title} <span className="text-muted">· {cut.artist}</span>
+                      </span>
+                      <span className="shrink-0 text-muted">{cut.picks === 1 ? "1 drop" : cut.picks}</span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </article>
+        );
+      })}
+      <button type="button" onClick={() => setOpen((value) => !value)} className="text-sm text-accent">
+        {open ? "Hide the rare ones" : "Show the most unique choices"}
+      </button>
+    </section>
+  );
+}
+
+function ScoreBoard({ day, you }: { day: string; you: number }) {
+  const [rows, setRows] = useState<{ place: number; score: number; you: boolean }[] | null>(null);
+  useEffect(() => {
+    let gone = false;
+    const player = "";
+    todayBoard({ data: { day, player } })
+      .then((next) => {
+        if (!gone) setRows(next);
+      })
+      .catch(() => {
+        if (!gone) setRows([]);
+      });
+    return () => {
+      gone = true;
+    };
+  }, [day, you]);
+  if (!rows?.length) return null;
+  return (
+    <section className="flex flex-col gap-2">
+      <h2 className="text-sm text-muted">Players today</h2>
+      <ol className="flex flex-col gap-1">
+        {rows.map((row) => (
+          <li key={row.place} className="flex justify-between text-sm">
+            <span className="text-fg">{row.you ? "You" : `Player ${row.place}`}</span>
+            <span className="text-muted">{row.score}</span>
+          </li>
+        ))}
+      </ol>
     </section>
   );
 }
@@ -913,6 +1246,8 @@ function Results({
   best,
   practice,
   nextLead,
+  day,
+  prompts,
   copied,
   onCopy,
   onLobby,
@@ -924,6 +1259,8 @@ function Results({
   best: number;
   practice: boolean;
   nextLead: string;
+  day: string;
+  prompts: string[];
   copied: boolean;
   onCopy: () => void;
   onLobby: () => void;
@@ -933,6 +1270,21 @@ function Results({
   const [catalog, setCatalog] = useState(false);
   const empty = picks.every((pick) => pick.missed);
   const note = pressingNote(streak);
+  const [field, setField] = useState<Choice[] | null>(null);
+  useEffect(() => {
+    if (practice) return;
+    let gone = false;
+    dayAnswers({ data: { day } })
+      .then((next) => {
+        if (!gone) setField(next);
+      })
+      .catch(() => {
+        if (!gone) setField([]);
+      });
+    return () => {
+      gone = true;
+    };
+  }, [day, practice]);
   return (
     <section className="flex flex-1 flex-col gap-4">
       <p className="text-sm text-accent">{practice ? "Practice crate" : "Today’s crate"}</p>
@@ -953,6 +1305,7 @@ function Results({
           ? "Practice doesn’t touch your streak or today’s score."
           : `${streak > 0 ? `${streak}-day streak. ` : ""}${best > 0 ? `Best ${best}. ` : ""}${note ? `${note} ` : ""}Every locked track passed the prompt.`}
       </p>
+      {!practice && <Throwback />}
       {!practice && <p className="text-sm text-muted">Tomorrow starts with “{nextLead}”.</p>}
       <ul className="flex flex-col gap-3">
         {picks.map((pick, index) => (
@@ -973,6 +1326,7 @@ function Results({
               <span className="block truncate text-fg">{pick.title}</span>
               <span className="block truncate text-sm text-muted">{pick.artist}</span>
               {pick.note && <span className="block text-sm text-muted">{pick.note}</span>}
+              {!practice && field && <FieldNote pick={pick} rows={field} />}
             </span>
             <span className="text-right text-sm">
               <span className="block text-fg">{pick.missed ? "Miss" : TIERS[pick.tier].label}</span>
@@ -981,12 +1335,15 @@ function Results({
           </li>
         ))}
       </ul>
+      {!practice && <ScoreBoard day={day} you={score} />}
+      <RoomAnswers prompts={prompts} picks={picks} />
       <button type="button" onClick={onCopy} className="rounded-card bg-accent px-4 py-3 font-medium text-accent-ink">
         {copied ? "Copied" : "Copy result"}
       </button>
       <button type="button" onClick={onLobby} className="rounded-card border border-line px-4 py-3 text-fg">
-        Back
+        {practice ? "Leave practice" : "Back"}
       </button>
+      <SuggestPrompt />
     </section>
   );
 }

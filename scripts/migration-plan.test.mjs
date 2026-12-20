@@ -10,7 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { isMigrationFile, migrationName, pendingMigrations } from "./migration-plan.mjs";
+import { isMigrationFile, migrationName, pendingMigrations, sqlStatements } from "./migration-plan.mjs";
 import { projectRoot } from "./with-app-env.mjs";
 
 const AUTH_MIGRATION = "0001_auth.sql";
@@ -58,8 +58,17 @@ test("non-.sql entries are dropped (readdir also yields the auth/ directory)", (
 
 test("the auth schema ships outside the globbed directory", () => {
   const migrationsDir = join(projectRoot(), "migrations");
-  assert.deepEqual(pendingMigrations(readdirSync(migrationsDir), []), []);
+  const pending = pendingMigrations(readdirSync(migrationsDir), []);
+  assert.equal(
+    pending.some((item) => item.name === "0001_auth.sql"),
+    false,
+  );
   assert.ok(readdirSync(join(migrationsDir, "auth")).includes("0001_auth.sql"));
+});
+
+test("a migration file is applied one statement at a time", () => {
+  const parts = sqlStatements("create table a (id int);\n-- note\ncreate index b on a (id);\n");
+  assert.deepEqual(parts, ["create table a (id int)", "-- note\ncreate index b on a (id)"]);
 });
 
 test("this workspace's auth schema copy is byte-identical to its source", () => {

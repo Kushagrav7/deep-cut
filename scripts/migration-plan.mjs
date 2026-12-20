@@ -41,6 +41,19 @@ export function pendingMigrations(paths, applied) {
   return [...paths]
     .filter(isMigrationFile)
     .map((path) => ({ name: migrationName(path), path }))
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .filter(({ name }) => !done.has(name));
+    .filter((item) => !done.has(item.name))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+/**
+ * Split a migration file into single statements.
+ * A pooled host rejects several commands in one query, which fails the deploy.
+ * @param {string} text
+ * @returns {string[]}
+ */
+export function sqlStatements(text) {
+  return text
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part.replace(/--[^\n]*/g, "").trim().length > 0);
 }

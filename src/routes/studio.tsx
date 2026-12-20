@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { playBass, playDrum, playVoice, now, type Kit, type Voice } from "@/lib/studio/engine";
+import { playBass, playDrum, playVoice, now, unlockSound, type Kit, type Voice } from "@/lib/studio/engine";
 import {
   KEYBOARD,
   PRESETS,
@@ -42,6 +42,10 @@ function Studio() {
   const [kit, setKit] = useState<Kit>("machine");
   const [octave, setOctave] = useState(4);
   const [pressed, setPressed] = useState<Set<number>>(new Set());
+  const [pattern, setPattern] = useState(PRESETS[0].name);
+  const [combo, setCombo] = useState(0);
+  const [judge, setJudge] = useState("");
+  const [lit, setLit] = useState(false);
   const gridRef = useRef(grid);
   const bpmRef = useRef(bpm);
   const kitRef = useRef(kit);
@@ -51,6 +55,8 @@ function Studio() {
   const nextRef = useRef(0);
   const timerRef = useRef(0);
   const heldRef = useRef(new Set<string>());
+  const downbeats = useRef<number[]>([]);
+  const scoredAt = useRef(-1);
   gridRef.current = grid;
   bpmRef.current = bpm;
   kitRef.current = kit;
@@ -111,26 +117,69 @@ function Studio() {
         if (row === "bass") playBass(bassNote(index), nextRef.current);
         else playDrum(kitRef.current, row, nextRef.current);
       }
+      if (index % 4 === 0) {
+        downbeats.current.push(nextRef.current);
+        if (downbeats.current.length > 6) downbeats.current.shift();
+      }
       setStep(index);
       stepRef.current = (index + 1) % STEPS;
       nextRef.current += 60 / bpmRef.current / 4;
     }
+    const heard = now();
+    const room = Math.max(0.22, (60 / bpmRef.current) * 0.45);
+    setLit(downbeats.current.some((when) => heard >= when - 0.1 && heard <= when + room));
     timerRef.current = window.setTimeout(tick, 25);
   }
 
   function play() {
+    unlockSound();
     if (playing) {
       stop();
+      setCombo(0);
+      setJudge("");
+      setLit(false);
       return;
     }
     stepRef.current = 0;
     nextRef.current = now();
+    downbeats.current = [];
+    scoredAt.current = -1;
+    setLit(false);
     setPlaying(true);
+    setCombo(0);
     tick();
   }
 
+  function tapBeat() {
+    unlockSound();
+    playDrum(kit, "clap");
+    if (!playing) {
+      setJudge("Press play, then tap on 1, 2, 3, or 4.");
+      setCombo(0);
+      return;
+    }
+    const heard = now();
+    const room = Math.max(0.22, (60 / bpmRef.current) * 0.45);
+    const match = downbeats.current.find((when) => Math.abs(heard - when) <= room);
+    if (match !== undefined && Math.abs(match - scoredAt.current) > 0.05) {
+      scoredAt.current = match;
+      setCombo((count) => count + 1);
+      setJudge("On the beat");
+      return;
+    }
+    if (match !== undefined) {
+      setJudge("Already counted");
+      return;
+    }
+    setCombo(0);
+    setJudge("A little off");
+  }
+
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-lg flex-col gap-6 px-5 pt-8 pb-[max(2rem,env(safe-area-inset-bottom))]">
+    <main
+      onPointerDown={() => unlockSound()}
+      className="mx-auto flex min-h-screen w-full max-w-lg flex-col gap-6 px-5 pt-8 pb-[max(2rem,env(safe-area-inset-bottom))]"
+    >
       <header className="flex items-center justify-between">
         <Link to="/" className="text-sm text-muted">
           Deep Cut
@@ -140,8 +189,8 @@ function Studio() {
       <div>
         <h1 className="font-display text-4xl text-fg">Make a song.</h1>
         <p className="mt-2 text-sm leading-relaxed text-muted">
-          Pick a kit for the drums and a voice for the keys. A is C. The row above plays the black keys. Z and X move
-          the octave.
+          Pick a kit for the drums and a voice for the keys. The grid is one bar of 4/4, four steps to a beat. A is C.
+          The row above plays the black keys. Z and X move the octave.
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-3">
@@ -177,47 +226,91 @@ function Studio() {
           </button>
         ))}
       </div>
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="mr-1 text-sm text-muted">Pattern</p>
         {PRESETS.map((preset) => (
           <button
             key={preset.name}
             type="button"
-            onClick={() => setGrid(preset.grid)}
-            className="rounded-card border border-line px-3 py-2 text-sm text-fg"
+            aria-pressed={pattern === preset.name}
+            onClick={() => {
+              setGrid(preset.grid);
+              setPattern(preset.name);
+            }}
+            className={`rounded-card border px-3 py-2 text-sm ${pattern === preset.name ? "border-accent bg-accent text-accent-ink" : "border-line text-fg"}`}
           >
             {preset.name}
           </button>
         ))}
         <button
           type="button"
-          onClick={() => setGrid(blankGrid())}
-          className="rounded-card border border-line px-3 py-2 text-sm text-muted"
+          aria-pressed={pattern === "Empty"}
+          onClick={() => {
+            setGrid(blankGrid());
+            setPattern("Empty");
+          }}
+          className={`rounded-card border px-3 py-2 text-sm ${pattern === "Empty" ? "border-accent bg-accent text-accent-ink" : "border-line text-muted"}`}
         >
           Clear
         </button>
+        {pattern === "Edited" && <p className="text-sm text-accent">Edited</p>}
       </div>
       <div className="flex flex-col gap-2">
+        <div className="grid grid-cols-[3.2rem_1fr] gap-2">
+          <span className="text-[10px] tracking-wide text-muted uppercase">4/4</span>
+          <div className="grid grid-cols-4 gap-2 text-center text-[10px] text-muted">
+            {["1", "2", "3", "4"].map((beat, beatIndex) => (
+              <span key={beat} className={playing && Math.floor(step / 4) === beatIndex ? "font-medium text-accent" : ""}>
+                {beat}
+              </span>
+            ))}
+          </div>
+        </div>
         {ROWS.map((row) => (
           <div key={row} className="grid grid-cols-[3.2rem_1fr] items-center gap-2">
             <button type="button" onClick={() => (row === "bass" ? playBass(bassNote(0)) : playDrum(kit, row))} className="text-left text-sm text-muted">
               {rowLabel(row)}
             </button>
-            <div className="grid grid-cols-[repeat(16,minmax(0,1fr))] gap-1">
-              {grid[row].map((on, index) => (
-                <button
-                  key={index}
-                  type="button"
-                  aria-label={`${rowLabel(row)} step ${index + 1}`}
-                  aria-pressed={on}
-                  onClick={() => setGrid((current) => toggleStep(current, row, index))}
-                  className={`h-7 rounded-md border ${
-                    on ? "border-accent bg-accent" : "border-line bg-surface"
-                  } ${playing && step === index ? "ring-1 ring-fg" : ""}`}
-                />
+            <div className="grid grid-cols-4 gap-2">
+              {[0, 1, 2, 3].map((beat) => (
+                <div key={beat} className="grid grid-cols-4 gap-0.5">
+                  {[0, 1, 2, 3].map((sub) => {
+                    const index = beat * 4 + sub;
+                    const on = grid[row][index];
+                    return (
+                      <button
+                        key={index}
+                        type="button"
+                        aria-label={`${rowLabel(row)} beat ${beat + 1} step ${sub + 1}`}
+                        aria-pressed={on}
+                        onClick={() => {
+                          setGrid((current) => toggleStep(current, row, index));
+                          setPattern("Edited");
+                        }}
+                        className={`h-7 rounded-sm border ${
+                          on ? "border-accent bg-accent" : sub === 0 ? "border-line bg-surface-2" : "border-line bg-surface"
+                        } ${playing && step === index ? "ring-1 ring-fg" : ""}`}
+                      />
+                    );
+                  })}
+                </div>
               ))}
             </div>
           </div>
         ))}
+      </div>
+      <div className="flex items-center gap-4">
+        <button
+          type="button"
+          onClick={tapBeat}
+          className={`grid size-20 place-items-center rounded-full border text-sm ${lit ? "border-accent bg-accent text-accent-ink" : "border-line text-fg"}`}
+        >
+          Tap
+        </button>
+        <div>
+          <p className="font-display text-2xl text-fg">{combo > 0 ? `${combo} combo` : "Combo"}</p>
+          <p className="text-sm text-muted">{judge || "Tap while the button is lit. You have most of the beat, so a late click still counts."}</p>
+        </div>
       </div>
       <section className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">

@@ -108,3 +108,12 @@ export function commitDay(today: string, picks: SavedPick[], score: number): Sav
   writeSave(next);
   return next;
 }
+
+export function playerId(): string {
+  const key = "deep-cut.player";
+  const existing = localStorage.getItem(key);
+  if (existing) return existing;
+  const id = crypto.randomUUID();
+  localStorage.setItem(key, id);
+  return id;
+}

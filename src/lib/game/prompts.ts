@@ -175,11 +175,33 @@ const DAYS: string[][] = [
 
 export type DailyPrompt = { dayIndex: number; index: number; text: string };
 
-function localDayNumber(now = new Date()): number {
+export function daysSinceEpoch(now = new Date()): number {
   const start = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
   const epoch = Date.UTC(2026, 0, 1);
-  const diff = Math.floor((start - epoch) / 86_400_000);
+  return Math.floor((start - epoch) / 86_400_000);
+}
+
+function localDayNumber(now = new Date()): number {
+  const diff = daysSinceEpoch(now);
   return ((diff % DAYS.length) + DAYS.length) % DAYS.length;
+}
+
+export function builtInPool(): string[] {
+  return DAYS.flat();
+}
+
+export function dayNumberFromKey(day: string): number {
+  const [y, m, d] = day.split("-").map(Number);
+  return daysSinceEpoch(new Date(y, (m || 1) - 1, d || 1));
+}
+
+/** Groups the pile into fours and walks the calendar. A short leftover waits for more suggestions. */
+export function promptsFromPool(pool: string[], dayNumber: number): string[] {
+  const usable = pool.length - (pool.length % PROMPTS_PER_DAY);
+  const source = usable >= PROMPTS_PER_DAY ? pool.slice(0, usable) : builtInPool();
+  const days = Math.floor(source.length / PROMPTS_PER_DAY);
+  const slot = ((dayNumber % days) + days) % days;
+  return source.slice(slot * PROMPTS_PER_DAY, slot * PROMPTS_PER_DAY + PROMPTS_PER_DAY);
 }
 
 export function todayKey(now = new Date()): string {

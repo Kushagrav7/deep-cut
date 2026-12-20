@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { charge } from "./guard";
 
 export type CatalogTrack = {
   id: string;
@@ -7,6 +8,7 @@ export type CatalogTrack = {
   album: string;
   art: string;
   preview: string | null;
+  listen: string | null;
   durationMs: number;
   year: number | null;
 };
@@ -18,6 +20,7 @@ export const searchTracks = createServerFn({ method: "GET" })
   })
   .handler(async ({ data }): Promise<CatalogTrack[]> => {
     if (data.q.length < 2) return [];
+    if (!(await charge("search", 20, 30))) throw new Error("slow");
     const url =
       "https://itunes.apple.com/search?entity=song&limit=6&country=US&term=" +
       encodeURIComponent(data.q);
@@ -31,6 +34,7 @@ export const searchTracks = createServerFn({ method: "GET" })
         collectionName?: string;
         artworkUrl100?: string;
         previewUrl?: string;
+        trackViewUrl?: string;
         trackTimeMillis?: number;
         releaseDate?: string;
       }>;
@@ -44,6 +48,7 @@ export const searchTracks = createServerFn({ method: "GET" })
         album: row.collectionName ?? "",
         art: (row.artworkUrl100 ?? "").replace("100x100bb", "200x200bb"),
         preview: row.previewUrl ?? null,
+        listen: row.trackViewUrl ?? null,
         durationMs: row.trackTimeMillis ?? 0,
         year: row.releaseDate ? Number(row.releaseDate.slice(0, 4)) || null : null,
       }));

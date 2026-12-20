@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { durationMiss } from "./duration.ts";
+import { take } from "./limit.ts";
+import { localFit } from "./local-fit.ts";
 import { checksLeft, spendCheck } from "./checks.ts";
-import { quoteForDay } from "./quotes.ts";
-import { dayLabel, promptsForDay, PROMPTS_PER_DAY, todayKey, todaysPrompts } from "./prompts.ts";
+import { planQueries, rankCuts } from "./room.ts";
+import { comparePick, topPerPrompt } from "./rank.ts";
+import { throwbackFacts, throwbackForDay } from "./throwback.ts";
+import { dayLabel, dayNumberFromKey, promptsForDay, promptsFromPool, PROMPTS_PER_DAY, todayKey, todaysPrompts } from "./prompts.ts";
 import { tierForTrack, TIERS } from "./score.ts";
 import { commitDay, keepGrails, loadSave, pressingNote, scoreDay, type Save, type SavedPick } from "./storage.ts";
 
@@ -22,12 +26,71 @@ function pick(points: number): SavedPick {
   };
 }
 
-test("the song line stays the same for a whole calendar day", () => {
-  const morning = quoteForDay(new Date(2026, 11, 18, 1));
-  const night = quoteForDay(new Date(2026, 11, 18, 23));
-  assert.equal(morning.line, night.line);
-  assert.equal(morning.song.length > 0, true);
-  assert.notEqual(quoteForDay(new Date(2026, 11, 19)).line, morning.line);
+test("the room ranks obvious answers above the rare ones", () => {
+  const board = rankCuts([
+    { title: "Purple Rain", artist: "Prince", art: "" },
+    { title: "Rain", artist: "The Beatles", art: "" },
+    { title: "A deep cut", artist: "Someone small", art: "" },
+  ]);
+  assert.equal(board.common[0].title, "Purple Rain");
+  assert.equal(board.common[0].picks > board.unique[0].picks, true);
+  assert.equal(board.total, 3);
+  assert.equal(planQueries("A song that mentions the rain").terms[0], "rain");
+  assert.equal(planQueries("Song under 2:30").maxMs, 150_000);
+});
+
+test("a pick is compared with the other songs dropped for that prompt", () => {
+  const rows = [
+    { prompt: "Rain", trackId: "1", title: "Purple Rain", artist: "Prince", art: "", picks: 3 },
+    { prompt: "Rain", trackId: "2", title: "November Rain", artist: "Guns N' Roses", art: "", picks: 1 },
+    { prompt: "Moon", trackId: "3", title: "Moonlight", artist: "Kali Uchis", art: "", picks: 2 },
+  ];
+  const rain = comparePick(rows, "Rain", "2");
+  assert.equal(rain.mine?.title, "November Rain");
+  assert.equal(rain.others[0].title, "Purple Rain");
+  assert.equal(comparePick(rows, "Moon", "3").others.length, 0);
+});
+
+test("the day's top choice is the song dropped most often for that prompt", () => {
+  const top = topPerPrompt([
+    { prompt: "Water", trackId: "a", title: "River", artist: "A", art: "", picks: 2 },
+    { prompt: "Water", trackId: "b", title: "Rain", artist: "B", art: "", picks: 5 },
+    { prompt: "Night", trackId: "c", title: "Moon", artist: "C", art: "", picks: 1 },
+  ]);
+  assert.deepEqual(
+    top.map((row) => row.title),
+    ["Rain", "Moon"],
+  );
+});
+
+test("the throwback stays the same all day and moves on tomorrow", () => {
+  const morning = throwbackForDay(new Date(2026, 11, 18, 1));
+  const night = throwbackForDay(new Date(2026, 11, 18, 23));
+  assert.equal(morning.title, night.title);
+  assert.equal(morning.year >= 1980 && morning.year <= 2010, true);
+  assert.notEqual(throwbackForDay(new Date(2026, 11, 19)).title, morning.title);
+  assert.equal(throwbackFacts(morning)[0].includes(String(morning.year)), true);
+});
+
+test("a rate window allows a burst and then waits", () => {
+  const first = take(null, 1_000, 60_000, 2);
+  assert.equal(first.ok, true);
+  assert.equal(first.left, 1);
+  const second = take(first.bucket, 1_500, 60_000, 2);
+  assert.equal(second.ok, true);
+  const blocked = take(second.bucket, 2_000, 60_000, 2);
+  assert.equal(blocked.ok, false);
+  const later = take(blocked.bucket, 62_000, 60_000, 2);
+  assert.equal(later.ok, true);
+  assert.equal(later.left, 1);
+});
+
+test("length and year are checked without calling out", () => {
+  assert.equal(localFit("Song under 2:30", "Tiny", "Band", 160_000, 1999).fits, false);
+  assert.equal(localFit("A track from before 1990", "New", "Band", 120_000, 2004).fits, false);
+  assert.equal(localFit("A song that mentions the rain", "Sunny Day", "Band", 180_000, 2001).fits, false);
+  assert.equal(localFit("A song that mentions the rain", "Purple Rain", "Prince", 180_000, 1984).fits, true);
+  assert.equal(localFit("Feels like driving alone at night", "Drive", "Band", 200_000, 2011).fits, true);
 });
 
 test("fit checks stop after a day's allowance and reset the next day", () => {
@@ -63,6 +126,18 @@ test("household hits stay on the surface and a cut keeps its tier", () => {
   const first = tierForTrack("4242", "Side B", "A Small Band");
   assert.equal(tierForTrack("4242", "Side B", "A Small Band").points, first.points);
   assert.equal(TIERS.grail.points, 100);
+});
+
+test("suggested prompts extend the calendar in sets of four", () => {
+  const built = promptsForDay(0)
+    .map((prompt) => prompt.text)
+    .concat(promptsForDay(1).map((prompt) => prompt.text));
+  const pile = [...built, "One extra", "Two extra", "Three extra"];
+  assert.equal(promptsFromPool(pile, 0).length, 4);
+  assert.deepEqual(promptsFromPool(pile, 2), promptsFromPool(pile, 0));
+  const full = [...pile, "Four extra"];
+  assert.deepEqual(promptsFromPool(full, 2), ["One extra", "Two extra", "Three extra", "Four extra"]);
+  assert.equal(dayNumberFromKey("2026-01-02"), 1);
 });
 
 test("every day has four prompts and the calendar wraps", () => {
